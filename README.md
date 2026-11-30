@@ -1,5 +1,24 @@
 # Remootio integration for Home Assistant
 
+> ## On The View fork
+>
+> Fork of [peaceduck/remootio](https://github.com/peaceduck/remootio), maintained so that
+> two things survive HACS updates instead of being hand-edited into `/config` and silently
+> reverted:
+>
+> 1. **`requirements` is pinned** to [`ontheview/aioremootio`](https://github.com/ontheview/aioremootio)
+>    at commit `5c21771`, which waits for the device to acknowledge an action before
+>    reporting success. Upstream's library returns from `trigger_open()` as soon as the
+>    frame is handed to the socket, so Home Assistant answers a service call `200` even
+>    when the gate never moved. Upstream's requirement also carries no ref at all, so what
+>    gets installed changes whenever that repo changes.
+> 2. **`CoverEntity.available`** is implemented. Without it the entity inherits
+>    always-available and a dead websocket is invisible: the cover keeps reporting the last
+>    state it saw.
+>
+> Install as a HACS **custom repository** pointing at this repo, not the upstream one.
+> Releases here are tagged above upstream's so HACS resolves to this fork.
+
 ## About
 This is an integration that allows Remootio garage door openers to be used with Home Assistant (HA). There's no official HA Remootio integration (yet...) so it uses HACS (Home Assistant Community Store) 
 

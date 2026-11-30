@@ -97,6 +97,19 @@ class RemootioCover(cover.CoverEntity):
         await self._remootio_client.trigger_state_update()
 
     @property
+    def available(self) -> bool:
+        """Return True while the client holds an authenticated session to the device.
+
+        Without this the entity inherits the base class default of always-available, so a
+        dead websocket is invisible to Home Assistant: the cover keeps reporting the last
+        state it saw and nothing downstream can tell a healthy gate from an unreachable
+        one. Paired with the stale-PONG teardown in aioremootio, which is what makes
+        `connected` go false during a silent window rather than staying true until the
+        socket is formally closed.
+        """
+        return self._remootio_client.connected
+
+    @property
     def is_opening(self):
         """Return True when the Remootio controlled garage door or gate is currently opening."""
         return self._remootio_client.state == State.OPENING
