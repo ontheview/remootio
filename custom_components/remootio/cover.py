@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from aioremootio import Event, EventType, Listener, RemootioClient, State, StateChange
 
@@ -9,13 +10,19 @@ from homeassistant.components import cover
 from homeassistant.components.cover import CoverDeviceClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_NAME, CONF_DEVICE_CLASS
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import ATTR_SERIAL_NUMBER, CONF_SERIAL_NUMBER, DOMAIN, REMOOTIO_CLIENT
 
 _LOGGER = logging.getLogger(__name__)
+
+# How often `available` is re-read when the client has sent no connection event.
+# Only an upper bound on how long a silently dropped socket can look healthy; the
+# events below are what normally carries it.
+AVAILABILITY_REFRESH_INTERVAL = timedelta(seconds=30)
 
 
 async def async_setup_entry(
@@ -90,7 +97,29 @@ class RemootioCover(cover.CoverEntity):
 
         await self._remootio_client.add_event_listener(RemootioCoverEventListener(self))
 
+        # Backstop for `available`. The client's CONNECTED/DISCONNECTED events drive it,
+        # which covers every teardown this client performs itself — but `connected` also
+        # reads the socket, so a websocket closed from the far end drops it with no event
+        # behind it. Nothing else would then re-read the property: this entity does not
+        # poll, so Home Assistant serves whatever was last written to it, indefinitely.
+        #
+        # Writes state only. It must never call `trigger_state_update()`: the device's
+        # position sensor reports `open` for the whole of a close travel, so asking the
+        # device mid-travel would replace the client's inferred CLOSING with OPEN — and
+        # an auto-close automation watching for `open` would then re-fire and reverse the
+        # gate. Reading the cached state costs nothing and cannot do that.
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass, self._async_refresh_availability, AVAILABILITY_REFRESH_INTERVAL
+            )
+        )
+
         self.async_schedule_update_ha_state(force_refresh=True)
+
+    @callback
+    def _async_refresh_availability(self, now) -> None:
+        """Re-evaluate `available` against the client's current connection state."""
+        self.async_write_ha_state()
 
     async def async_update(self) -> None:
         """Trigger state update of the used Remootio client."""
@@ -171,7 +200,24 @@ class RemootioCoverEventListener(Listener[Event]):
         Fires the event remootio_left_open in Home Assistant when the Remootio controlled garage door or gate has been left open.
         As event data the serial number of the Remootio device (also the id of the entity which represents it in Home Assistant) and
         the name of the entity which represents the Remootio device in Home Assistant will be passed to the fired event.
+
+        Also writes entity state on CONNECTED and DISCONNECTED. `available` returns the
+        client's `connected` flag, but a property is only read when something writes the
+        entity, and a lost connection produces no state change to write it — so without
+        this the flag flips and Home Assistant never notices. An unplugged device kept
+        reporting `closing`, available, for nearly six hours before this was added.
         """
+        if subject.type in (EventType.CONNECTED, EventType.DISCONNECTED):
+            _LOGGER.debug(
+                "Connection state changed, writing entity state. EventType [%s] RemootioCoverEntityId [%s] Connected [%s]",
+                subject.type,
+                self._owner.entity_id,
+                client.connected,
+            )
+
+            self._owner.async_write_ha_state()
+            return
+
         if subject.type == EventType.LEFT_OPEN:
             event_type = f"{DOMAIN.lower()}_{subject.type.name.lower()}"
 
